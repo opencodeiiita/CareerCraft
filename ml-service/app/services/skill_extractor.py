@@ -1,3 +1,5 @@
+import re
+
 SKILL_VOCAB = {
     # languages
     "c", "c++", "c#", "python", "javascript", "sql", "kotlin",
@@ -9,7 +11,7 @@ SKILL_VOCAB = {
     "mongodb", "firebase", "aws",
 
     # tools
-    "git", "github", "postman", "vs code", "docker", "faiss"
+    "git", "github", "postman", "vs code", "docker", "faiss", "rest api development", "api integration", "rest api"
 }
 
 def normalize(text: str) -> str:
@@ -28,7 +30,7 @@ def extract_skills_from_section(skills_text: str) -> list[str]:
     found = set()
 
     for skill in SKILL_VOCAB:
-        if normalize(skill) in normalized_text:
+        if re.search(r'(?<![\w+#])' + re.escape(normalize(skill)) + r'(?![\w+#])', normalized_text):
             found.add(skill)
 
     return sorted(found)

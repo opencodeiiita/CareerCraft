@@ -227,9 +227,9 @@ def match_job_with_resume(
     
     # Compute skill match percentage
     skill_match_percentage = compute_skill_match_percentage(
-        matched_count=len(matched_skills),
-        partial_count=len(partial_matches),
-        total_jd_skills=len(jd_skills)
+        matched_count=match_results["matched_requirement_count"],
+        partial_count=match_results["partial_requirement_count"],
+        total_jd_skills=match_results["total_requirement_count"]
     )
     
     # Compute overall job-fit score

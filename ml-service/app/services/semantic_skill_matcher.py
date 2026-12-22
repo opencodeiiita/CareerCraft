@@ -1,171 +1,132 @@
-"""
-Semantic Skill Matcher Service
-Uses Sentence Transformers to semantically match resume skills with job skills.
-"""
+"""Combine exact skill matches with sentence-transformer similarity."""
 
-# Disable TensorFlow to avoid Keras 3 compatibility issues
 import os
-os.environ['TRANSFORMERS_NO_TF'] = '1'
+from typing import TYPE_CHECKING, Dict, List, Tuple
 
-from sentence_transformers import SentenceTransformer
-from sklearn.metrics.pairwise import cosine_similarity
-import numpy as np
-from typing import List, Tuple, Dict
+if TYPE_CHECKING:
+    import numpy as np
+    from sentence_transformers import SentenceTransformer
 
-# Cache the model in memory (lazy loading)
 _model = None
+MATCH_THRESHOLD = 0.90
+PARTIAL_THRESHOLD = 0.80
+PHRASE_PARTIAL_THRESHOLD = 0.60
 
 
-def get_model() -> SentenceTransformer:
-    """
-    Get or load the Sentence Transformer model (cached).
-    
-    Returns:
-        SentenceTransformer model instance
-    """
+def get_model() -> "SentenceTransformer":
+    """Load and cache the existing sentence transformer only when needed."""
     global _model
     if _model is None:
-        _model = SentenceTransformer('all-MiniLM-L6-v2')
+        os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+        from sentence_transformers import SentenceTransformer
+
+        _model = SentenceTransformer("all-MiniLM-L6-v2")
     return _model
 
 
-# Similarity thresholds
-# Similarity thresholds
-MATCH_THRESHOLD = 0.90  # Almost exact match
-PARTIAL_THRESHOLD = 0.80  # Strict partial match to ensure Java != JavaScript
-
-
-def compute_skill_embeddings(skills: List[str]) -> np.ndarray:
-    """
-    Compute embeddings for a list of skills.
-    
-    Args:
-        skills: List of skill strings
-        
-    Returns:
-        Numpy array of embeddings
-    """
+def compute_skill_embeddings(skills: List[str]) -> "np.ndarray":
+    """Embed all supplied skill phrases in one batch."""
     if not skills:
+        import numpy as np
+
         return np.array([])
-    
-    model = get_model()
-    embeddings = model.encode(skills, convert_to_numpy=True)
-    return embeddings
+    return get_model().encode(skills, convert_to_numpy=True)
+
+
+def similarity_matrix(resume_skills: List[str], jd_skills: List[str]):
+    """Return a cosine similarity for each resume-skill/job-skill pair."""
+    from sklearn.metrics.pairwise import cosine_similarity
+
+    return cosine_similarity(
+        compute_skill_embeddings(resume_skills),
+        compute_skill_embeddings(jd_skills),
+    )
 
 
 def match_single_skill(
     resume_skill: str,
-    resume_embedding: np.ndarray,
+    resume_embedding: "np.ndarray",
     jd_skills: List[str],
-    jd_embeddings: np.ndarray
-) -> Tuple[str, float, str]:
-    """
-    Match a single resume skill against all job description skills.
-    
-    Args:
-        resume_skill: Resume skill text
-        resume_embedding: Embedding for resume skill
-        jd_skills: List of job description skills
-        jd_embeddings: Embeddings for JD skills
-        
-    Returns:
-        Tuple of (best_match_skill, similarity_score, match_type)
-    """
-    if len(jd_skills) == 0:
-        return (None, 0.0, "missing")
-    
-    # Compute cosine similarities
-    resume_embedding = resume_embedding.reshape(1, -1)
-    similarities = cosine_similarity(resume_embedding, jd_embeddings)[0]
-    
-    # Find best match
-    best_idx = np.argmax(similarities)
-    best_score = similarities[best_idx]
-    best_jd_skill = jd_skills[best_idx]
-    
-    # Classify match type
-    if best_score >= MATCH_THRESHOLD:
-        match_type = "matched"
-    elif best_score >= PARTIAL_THRESHOLD:
-        match_type = "partial"
-    else:
-        match_type = "no_match"
-    
-    return (best_jd_skill, float(best_score), match_type)
-
-
-def semantic_skill_matching(
-    resume_skills: List[str],
-    jd_skills: List[str]
-) -> Dict:
-    """
-    Perform semantic matching between resume skills and job description skills.
-    
-    Args:
-        resume_skills: Skills from resume
-        jd_skills: Skills from job description
-        
-    Returns:
-        Dictionary with matched, partial, and missing skills
-    """
-    # Handle edge cases
-    if not resume_skills:
-        return {
-            "matched_skills": [],
-            "partial_matches": [],
-            "missing_skills": jd_skills,
-            "unmatched_resume_skills": []
-        }
-    
+    jd_embeddings: "np.ndarray",
+) -> Tuple[str | None, float, str]:
+    """Return the best semantic match for one resume skill."""
     if not jd_skills:
-        return {
-            "matched_skills": [],
-            "partial_matches": [],
-            "missing_skills": [],
-            "unmatched_resume_skills": resume_skills
-        }
-    
-    # Compute embeddings
-    resume_embeddings = compute_skill_embeddings(resume_skills)
-    jd_embeddings = compute_skill_embeddings(jd_skills)
-    
-    # Track which JD skills have been matched
-    jd_matched = set()
-    jd_partial = set()
-    
-    matched_skills = []
-    partial_matches = []
-    unmatched_resume_skills = []
-    
-    # Match each resume skill
-    for i, resume_skill in enumerate(resume_skills):
-        best_jd_skill, score, match_type = match_single_skill(
-            resume_skill,
-            resume_embeddings[i],
-            jd_skills,
-            jd_embeddings
-        )
-        
-        if match_type == "matched":
-            matched_skills.append(resume_skill)
-            jd_matched.add(best_jd_skill)
-        elif match_type == "partial":
-            partial_matches.append(resume_skill)
-            jd_partial.add(best_jd_skill)
-        else:
-            unmatched_resume_skills.append(resume_skill)
-    
-    # Identify missing skills (JD skills with no good resume match)
-    missing_skills = [
-        skill for skill in jd_skills
-        if skill not in jd_matched and skill not in jd_partial
-    ]
-    
+        return None, 0.0, "missing"
+
+    from sklearn.metrics.pairwise import cosine_similarity
+
+    similarities = cosine_similarity(resume_embedding.reshape(1, -1), jd_embeddings)[0]
+    index = int(similarities.argmax())
+    score = float(similarities[index])
+    label = semantic_match_type(resume_skill, jd_skills[index], score)
+    return jd_skills[index], score, label
+
+
+def semantic_match_type(resume_skill: str, job_skill: str, score: float) -> str:
+    # Descriptive phrases are less lexically constrained than single technology
+    # names. Give related phrases partial credit only; a high score is required
+    # before treating two non-identical skills as equivalent.
+    if score >= MATCH_THRESHOLD:
+        return "matched"
+    descriptive = len(resume_skill.split()) > 1 and len(job_skill.split()) > 1
+    threshold = PHRASE_PARTIAL_THRESHOLD if descriptive else PARTIAL_THRESHOLD
+    return "partial" if score >= threshold else "no_match"
+
+
+def normalize_skill(skill: str) -> str:
+    """Normalize case and whitespace while preserving C++, C#, and dots."""
+    return " ".join(skill.casefold().split())
+
+
+def unique_skills(skills: List[str]) -> Dict[str, str]:
     return {
-        "matched_skills": matched_skills,
-        "partial_matches": partial_matches,
-        "missing_skills": missing_skills,
-        "unmatched_resume_skills": unmatched_resume_skills
+        normalized: skill.strip()
+        for skill in skills
+        if (normalized := normalize_skill(skill))
+    }
+
+
+def semantic_skill_matching(resume_skills: List[str], jd_skills: List[str]) -> Dict:
+    """Score each distinct job requirement once, prioritizing exact matches."""
+    resume = unique_skills(resume_skills)
+    required = unique_skills(jd_skills)
+    exact = required.keys() & resume.keys()
+    matched_resume = set(exact)
+    partial_resume = set()
+    missing = []
+    matched_count = len(exact)
+    partial_count = 0
+    remaining = [skill for skill in required if skill not in exact]
+    resume_keys = list(resume)
+
+    if resume_keys and remaining:
+        similarities = similarity_matrix(list(resume.values()), [required[key] for key in remaining])
+        for column, requirement in enumerate(remaining):
+            index = max(range(len(resume_keys)), key=lambda row: similarities[row][column])
+            score = float(similarities[index][column])
+            candidate = resume_keys[index]
+            classification = semantic_match_type(resume[candidate], required[requirement], score)
+            if classification == "matched":
+                matched_count += 1
+                matched_resume.add(candidate)
+            elif classification == "partial":
+                partial_count += 1
+                partial_resume.add(candidate)
+            else:
+                missing.append(required[requirement])
+    else:
+        missing = [required[key] for key in remaining]
+
+    return {
+        "matched_skills": [name for key, name in resume.items() if key in matched_resume],
+        "partial_matches": [name for key, name in resume.items() if key in partial_resume - matched_resume],
+        "missing_skills": missing,
+        "unmatched_resume_skills": [
+            name for key, name in resume.items() if key not in matched_resume | partial_resume
+        ],
+        "matched_requirement_count": matched_count,
+        "partial_requirement_count": partial_count,
+        "total_requirement_count": len(required),
     }
 
 
@@ -173,24 +134,10 @@ def compute_skill_match_percentage(
     matched_count: int,
     partial_count: int,
     total_jd_skills: int,
-    partial_weight: float = 0.5
+    partial_weight: float = 0.5,
 ) -> float:
-    """
-    Compute skill match percentage with partial matches weighted.
-    
-    Args:
-        matched_count: Number of matched skills
-        partial_count: Number of partially matched skills
-        total_jd_skills: Total skills in job description
-        partial_weight: Weight for partial matches (default 0.5)
-        
-    Returns:
-        Match percentage (0-100)
-    """
+    """Return weighted coverage of the distinct job requirements."""
     if total_jd_skills == 0:
         return 100.0
-    
-    weighted_matches = matched_count + (partial_count * partial_weight)
-    percentage = (weighted_matches / total_jd_skills) * 100
-    
-    return min(round(percentage, 1), 100.0)
+    weighted_matches = matched_count + partial_count * partial_weight
+    return min(round(weighted_matches / total_jd_skills * 100, 1), 100.0)

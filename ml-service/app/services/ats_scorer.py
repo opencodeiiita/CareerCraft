@@ -2,6 +2,14 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from collections import Counter
 import re
 from textstat.textstat import textstat
+import logging
+
+from app.services.semantic_ats import (
+    recognize_skills_semantically,
+    score_semantic,
+)
+
+logger = logging.getLogger(__name__)
 
 
 # --- SECTION ---
@@ -295,28 +303,119 @@ def generate_feedback(
 
 
 def compute_ats_score(analysis: dict, content: str) -> dict:
+    """Compute ATS score, adding semantic evidence when it is available.
+
+    With no embedding model, all legacy component values and the total are
+    preserved.  With semantics enabled, the existing component values remain
+    unchanged and a bounded 0..10 semantic component is added to the total.
+    The component is capped by the remaining headroom to 100, so semantic
+    scoring can improve a resume but never lowers its keyword-based score.
+    """
+    base_skills = list(analysis.get("skills", []))
+    recognition = None
+    semantic_score = 0.0
+    semantic_active = False
+    semantic_details = {
+        "enabled": False,
+        "recognized": [],
+        "equivalences": [],
+        "expanded_skills": base_skills,
+        "semantic_keyword_presence": None,
+        "score": 0.0,
+        "note": "Semantic scoring disabled or model unavailable; using keyword-only scoring.",
+    }
+
+    try:
+        recognition = recognize_skills_semantically(content, base_skills)
+        semantic_score, semantic_details = score_semantic(
+            analysis,
+            content,
+            base_skills,
+            recognition=recognition,
+        )
+        semantic_details = dict(semantic_details or {})
+        semantic_active = bool(
+            recognition.get("enabled")
+            and semantic_details.get("enabled", True)
+        )
+    except Exception as exc:
+        # Semantic enrichment is optional; never make /analyze fail because of
+        # a model or embedding error.
+        logger.warning("Semantic ATS scoring failed; using keywords: %s", exc)
+        semantic_score = 0.0
+        semantic_active = False
+        semantic_details = {
+            "enabled": False,
+            "recognized": [],
+            "equivalences": [],
+            "expanded_skills": base_skills,
+            "semantic_keyword_presence": None,
+            "score": 0.0,
+            "note": "Semantic scoring failed; using keyword-only scoring.",
+        }
+
+    skills = (
+        list(recognition.get("expanded_skills", base_skills))
+        if semantic_active and recognition
+        else base_skills
+    )
+    # Legacy keyword components intentionally use the original extraction.
+    # Semantic recognition is represented by the new semantic component rather
+    # than being double-counted in the existing skill and keyword scores.
     section_score = score_section_completeness(analysis)
     skill_score = score_skills(analysis)
     keyword_score = score_keyword_optimization(analysis, content)
     readability_score = score_readability(content)
 
-    total = section_score + skill_score + keyword_score + readability_score
+    base_total = section_score + skill_score + keyword_score + readability_score
+
+    if semantic_active:
+        # Keep every legacy breakdown value unchanged.  The semantic helper
+        # returns 0..10; only the remaining headroom to 100 can be awarded.
+        semantic_component = round(
+            min(
+                max(0.0, float(semantic_score)),
+                max(0.0, 100.0 - base_total),
+            ),
+            1,
+        )
+        semantic_details = {
+            **semantic_details,
+            "score": round(float(semantic_score), 1),
+            "combined_score": round(semantic_component, 1),
+        }
+    else:
+        semantic_component = 0.0
+
+    # The original four values are deliberately not rescaled.  This keeps the
+    # breakdown compatible with existing consumers while adding semantic data.
+    breakdown = {
+        "sections": section_score,
+        "skills": skill_score,
+        "keywords": keyword_score,
+        "readability": readability_score,
+        "semantic": semantic_component,
+        "semantic_details": semantic_details,
+    }
+    total = base_total + semantic_component
 
     feedback = generate_feedback(
         analysis,
         section_score,
         skill_score,
         keyword_score,
-        readability_score
+        readability_score,
     )
 
-    return {
-        "ats_score": min(100, round(total)),
-        "breakdown": {
-            "sections": section_score,
-            "skills": skill_score,
-            "keywords": keyword_score,
-            "readability": readability_score
-        },
-        "feedback": feedback
+    result = {
+        "ats_score": max(0, min(100, round(total))),
+        "breakdown": breakdown,
+        "feedback": feedback,
     }
+    # /analyze already returns `skills`; override it only when semantic
+    # recognition found additional canonical skills.  This makes those skills
+    # available to the frontend's subsequent /job-match request.
+    if skills != base_skills:
+        result["skills"] = skills
+
+    return result

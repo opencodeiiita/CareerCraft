@@ -225,10 +225,22 @@ def match_job_with_resume(
     partial_matches = match_results["partial_matches"]
     missing_skills = match_results["missing_skills"]
     
-    # Compute skill match percentage
+    # Compute skill match percentage from unique JD coverage.  Counting resume
+    # skills instead would inflate the score when several phrasings match the
+    # same requirement.  The fallbacks preserve compatibility with callers
+    # that provide an older matcher result.
+    matched_jd_skills = match_results.get("matched_jd_skills")
+    partial_jd_skills = match_results.get("partial_jd_skills")
+    if matched_jd_skills is not None and partial_jd_skills is not None:
+        matched_count = len(matched_jd_skills)
+        partial_count = len(partial_jd_skills)
+    else:
+        matched_count = len(matched_skills)
+        partial_count = len(partial_matches)
+
     skill_match_percentage = compute_skill_match_percentage(
-        matched_count=len(matched_skills),
-        partial_count=len(partial_matches),
+        matched_count=matched_count,
+        partial_count=partial_count,
         total_jd_skills=len(jd_skills)
     )
     
@@ -250,5 +262,9 @@ def match_job_with_resume(
         "matched_skills": matched_skills,
         "partial_matches": partial_matches,
         "missing_skills": missing_skills,
-        "job_feedback": job_feedback
+        "job_feedback": job_feedback,
+        # Additive metadata makes the fallback observable without changing the
+        # existing job-match fields consumed by the frontend.
+        "semantic_available": match_results.get("semantic_available", False),
+        "match_method": match_results.get("method", "keyword-only"),
     }

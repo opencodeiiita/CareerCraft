@@ -1,9 +1,27 @@
+from contextlib import asynccontextmanager
+import logging
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api import resume,health,cover_letter
+from app.services.semantic_skill_matcher import preload_model
 
-app = FastAPI(title = "CareerCraft ML Service")
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    loaded = preload_model()
+    if loaded:
+        logger.info("Semantic similarity model preloaded on startup.")
+    else:
+        logger.warning(
+            "Semantic similarity model unavailable; falling back to keyword-only scoring."
+        )
+    yield
+
+
+app = FastAPI(title = "CareerCraft ML Service", lifespan=lifespan)
 
 # Allow all origins for local development
 app.add_middleware(

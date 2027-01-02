@@ -294,11 +294,53 @@ def generate_feedback(
     return final[:5]
 
 
-def compute_ats_score(analysis: dict, content: str) -> dict:
+def compute_ats_score(
+    analysis: dict,
+    content: str,
+    job_description: str | None = None
+) -> dict:
     section_score = score_section_completeness(analysis)
     skill_score = score_skills(analysis)
     keyword_score = score_keyword_optimization(analysis, content)
     readability_score = score_readability(content)
+
+    semantic_extras = {}
+
+    if job_description and job_description.strip():
+        from app.services.job_skill_extractor import extract_job_skills
+        from app.services.semantic_skill_matcher import (
+            compute_hybrid_score,
+            compute_keyword_overlap_score,
+            semantic_skill_matching,
+        )
+
+        jd_skills = extract_job_skills(job_description)
+        resume_skills = analysis.get("skills", [])
+
+        match_results = semantic_skill_matching(
+            resume_skills=resume_skills,
+            jd_skills=jd_skills,
+            resume_text=content or "",
+        )
+        keyword_match_score = compute_keyword_overlap_score(
+            resume_skills=resume_skills,
+            jd_skills=jd_skills,
+            resume_text=content or "",
+        )
+        semantic_score = match_results.get("semantic_score")
+        hybrid_match_score = compute_hybrid_score(keyword_match_score, semantic_score)
+
+        # Blend hybrid match score into the 20-point keywords bucket when JD skills exist
+        if jd_skills:
+            keyword_score = round((hybrid_match_score / 100.0) * 20.0, 1)
+
+        semantic_extras = {
+            "semantic_score": semantic_score,
+            "keyword_match_score": keyword_match_score,
+            "hybrid_match_score": hybrid_match_score,
+            "related_skills": match_results.get("related_skills", []),
+            "scoring_mode": match_results.get("scoring_mode", "keyword_fallback"),
+        }
 
     total = section_score + skill_score + keyword_score + readability_score
 
@@ -310,7 +352,7 @@ def compute_ats_score(analysis: dict, content: str) -> dict:
         readability_score
     )
 
-    return {
+    result = {
         "ats_score": min(100, round(total)),
         "breakdown": {
             "sections": section_score,
@@ -320,3 +362,8 @@ def compute_ats_score(analysis: dict, content: str) -> dict:
         },
         "feedback": feedback
     }
+
+    if semantic_extras:
+        result.update(semantic_extras)
+
+    return result

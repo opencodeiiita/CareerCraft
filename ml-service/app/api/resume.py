@@ -11,6 +11,7 @@ router = APIRouter()
 
 class ResumeAnalyzeRequest(BaseModel):
     content: str
+    job_description: Optional[str] = None
 
 class JobMatchRequest(BaseModel):
     resume_analysis: dict
@@ -57,7 +58,11 @@ async def analyze_text(request: ResumeAnalyzeRequest):
         content = request.content
 
         analysis = get_analysis(content)
-        ats = compute_ats_score(analysis, content)
+        ats = compute_ats_score(
+            analysis,
+            content,
+            job_description=request.job_description,
+        )
 
         analysis.pop("raw_sections")
         
